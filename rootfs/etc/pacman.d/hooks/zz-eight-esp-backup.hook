@@ -1,0 +1,15 @@
+# eight: after every transaction, after mkinitcpio's images (90-...) and
+# before snap-pac's snapshot (zz-snap-pac-post): boot entries for the images
+# that now exist, then a copy of the EFI partition into /, so each snapshot
+# holds boot files matching its kernel modules.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Updating boot entries and copying the boot files into / (eight)...
+When = PostTransaction
+Exec = /bin/sh -c '/usr/local/bin/eight-boot-entries && /usr/local/bin/eight-esp-backup'

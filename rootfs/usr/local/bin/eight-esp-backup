@@ -1,0 +1,22 @@
+#!/bin/bash
+# eight-esp-backup: keep a copy of the EFI partition (/boot) in /.esp-backup,
+# inside the root subvolume, so every snapshot of / also holds the boot files
+# (kernels, unified kernel images, systemd-boot) matching its kernel modules.
+# eight-rollback puts them back. A pacman hook runs this after every
+# transaction: after mkinitcpio rebuilds the images (90-...) and before
+# snap-pac's snapshot (zz-snap-pac-post); run it by hand after changing
+# /boot outside pacman.
+set -euo pipefail
+src=/boot dst=/.esp-backup
+mountpoint -q "$src" || exit 0
+install -d -m 700 "$dst"
+# Only changed files are written, so unchanged images stay shared between
+# snapshots instead of taking space in each.
+(cd "$src" && find . -type f -print0) | while IFS= read -r -d '' file; do
+    if ! cmp -s "$src/$file" "$dst/$file"; then install -D -m 600 "$src/$file" "$dst/$file"; fi
+done
+# Files gone from /boot leave the copy too.
+(cd "$dst" && find . -type f -print0) | while IFS= read -r -d '' file; do
+    [[ -e $src/$file ]] || rm -f "$dst/$file"
+done
+find "$dst" -mindepth 1 -type d -empty -delete

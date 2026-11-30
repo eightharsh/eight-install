@@ -1,0 +1,52 @@
+#!/bin/bash
+# eight-dns: switch between strict DNS-over-TLS and the network's own DNS.
+#
+#   eight-dns portal   use the network's DNS, unencrypted, for a Wi-Fi login
+#                      page (hotels, cafes, trains); the network sees lookups
+#   eight-dns strict   back to encrypted DNS only (Quad9, then Cloudflare)
+#   eight-dns status   which one is in use
+#
+# Installed by eight-install. The portal mode is a drop-in sorting after
+# eight's own files, so removing it restores them exactly.
+set -euo pipefail
+
+resolved=/etc/systemd/resolved.conf.d/zz-eight-portal.conf
+networks=(/etc/systemd/network/*.network)
+
+restart() { systemctl restart systemd-networkd.service systemd-resolved.service; }
+
+case ${1:-status} in
+    portal)
+        ((EUID == 0)) || exec sudo "$0" "$@"
+        printf '%s\n' '# eight-dns portal: the network'"'"'s DNS, unencrypted. Remove with: eight-dns strict' \
+            '[Resolve]' 'DNSOverTLS=no' 'DNS=' 'Domains=' >"$resolved"
+        for network in "${networks[@]}"; do
+            mkdir -p "$network.d"
+            printf '%s\n' '# eight-dns portal' '[DHCPv4]' 'UseDNS=yes' '' '[DHCPv6]' 'UseDNS=yes' '' \
+                '[IPv6AcceptRA]' 'UseDNS=yes' >"$network.d/zz-eight-portal.conf"
+        done
+        restart
+        # networkd asks DHCP for the network's DNS server again; wait for it.
+        for _ in $(seq 20); do
+            resolvectl dns 2>/dev/null | grep -qE ':[[:space:]]*[0-9a-f]' && break
+            sleep 0.5
+        done
+        printf '%s\n' "DNS now uses the network's servers, unencrypted. Log in to the Wi-Fi page, then run: eight-dns strict"
+        ;;
+    strict)
+        ((EUID == 0)) || exec sudo "$0" "$@"
+        rm -f "$resolved"
+        for network in "${networks[@]}"; do rm -f "$network.d/zz-eight-portal.conf"; done
+        restart
+        printf '%s\n' 'DNS is encrypted again (DNS-over-TLS, strict).'
+        ;;
+    status)
+        if [[ -e $resolved ]]; then
+            printf '%s\n' "portal: the network's DNS, unencrypted (eight-dns strict to end it)"
+        else
+            printf '%s\n' 'strict: DNS-over-TLS only'
+        fi
+        resolvectl status 2>/dev/null | grep -E 'DNSOverTLS|Current DNS Server' | head -n 2 || true
+        ;;
+    *) printf '%s\n' 'Usage: eight-dns portal|strict|status' >&2; exit 2 ;;
+esac

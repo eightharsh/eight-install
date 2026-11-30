@@ -1,0 +1,4 @@
+.DS_Store
+__pycache__/
+# The design notes stay on this computer, out of the repository.
+/docs/

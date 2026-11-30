@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# eight-ssh, by eightharsh: SSH logins after the install. Logins stay as the
+# installer made them: never root, only from the networks allowed here, and
+# with a key (or, if turned on, the user's password).
+#
+#   eight-ssh                           what is allowed now
+#   eight-ssh add-key KEY|FILE|URL      let a public key log in as you
+#   eight-ssh remove-key FINGERPRINT    stop it
+#   sudo eight-ssh allow [NETWORK...]   let networks reach SSH (none given: this one)
+#   sudo eight-ssh deny NETWORK...      stop them
+#   sudo eight-ssh password on | off    also accept your password, or keys only
+#   sudo eight-ssh on | off             start or stop the SSH server
+#
+# Keys belong to the user who runs it (with sudo, the user who ran sudo);
+# networks are the firewall's ssh_v4 and ssh_v6 sets, kept in one file.
+set -Eeuo pipefail
+
+elements=/etc/nftables.d/eight-ssh.nft
+password_conf=/etc/ssh/sshd_config.d/20-eight-password.conf
+user=${SUDO_USER:-$(id -un)}
+home=$(getent passwd "$user" | cut -d: -f6)
+keys=$home/.ssh/authorized_keys
+
+fail() { printf 'eight-ssh: %s\n' "$1" >&2; exit 1; }
+need_root() { ((EUID == 0)) || fail "run it with sudo: sudo eight-ssh $*"; }
+
+# Networks in their normal form (host bits cleared), one per line, or a
+# failure; a /0 network, the whole internet, is refused. The same rules as
+# the installer's.
+normalize() {
+    python3 -I - "$@" <<'EOF'
+import ipaddress, sys
+nets = [n for a in sys.argv[1:] for n in a.replace(",", " ").split()]
+if not nets:
+    sys.exit(1)
+for n in nets:
+    try:
+        net = ipaddress.ip_network(n, strict=False)
+    except ValueError:
+        sys.exit(f"eight-ssh: not a network: {n} (give one such as 192.168.1.0/24)")
+    if "/" not in n:
+        sys.exit(f"eight-ssh: {n} needs its size, such as {n}/24")
+    if net.prefixlen == 0:
+        sys.exit("eight-ssh: refusing the whole internet")
+    print(net)
+EOF
+}
+
+# The IPv4 network of the interface with the default route.
+this_network() {
+    local dev cidr
+    dev=$(ip -4 route show default | awk '{ print $5; exit }')
+    [[ -n $dev ]] || fail 'no network connection to take the network from; name one.'
+    cidr=$(ip -4 -o addr show dev "$dev" | awk '{ print $4; exit }')
+    normalize "$cidr"
+}
+
+networks() {
+    [[ -r $elements ]] || return 0
+    sed -n 's/^add element inet filter ssh_v[46] { \(.*\) }$/\1/p' "$elements"
+}
+
+# Write the set members, check the whole firewall with them, and load it;
+# the old file comes back if the check fails.
+write_networks() {  # write_networks NETWORK...
+    local new net
+    new=$(mktemp "$elements.XXXXXX")
+    {
+        printf '%s\n' '# Networks that may reach SSH; written by eight-ssh (sudo eight-ssh allow/deny).'
+        for net in "$@"; do
+            printf 'add element inet filter %s { %s }\n' "$([[ $net == *:* ]] && echo ssh_v6 || echo ssh_v4)" "$net"
+        done
+    } >"$new"
+    chmod 644 "$new"
+    [[ -e $elements ]] && cp -p -- "$elements" "$elements.before"
+    mv -- "$new" "$elements"
+    if ! nft -c -f /etc/nftables.conf; then
+        if [[ -e $elements.before ]]; then mv -- "$elements.before" "$elements"; else rm -f -- "$elements"; fi
+        fail 'the firewall did not accept that; nothing was changed.'
+    fi
+    rm -f -- "$elements.before"
+    nft -f /etc/nftables.conf
+}
+
+# A public key on each line, checked by ssh-keygen; prints the fingerprints.
+fingerprints() {  # fingerprints < KEYS
+    local line out
+    while IFS= read -r line; do
+        [[ -z $line || $line == \#* ]] && continue
+        out=$(ssh-keygen -lf - <<<"$line" 2>/dev/null) || fail "not an SSH public key: ${line:0:40}..."
+        printf '%s\n' "$out"
+    done
+}
+
+# The connection this command came in on, if it is SSH.
+my_address() { [[ -n ${SSH_CONNECTION:-} ]] && printf '%s\n' "${SSH_CONNECTION%% *}"; }
+
+# Whether ADDRESS is inside any of the NETWORKS.
+inside() {  # inside ADDRESS NETWORK...
+    python3 -I -c 'import ipaddress, sys
+a = ipaddress.ip_address(sys.argv[1])
+sys.exit(not any(a in ipaddress.ip_network(n) for n in sys.argv[2:]))' "$@"
+}
+
+status() {
+    local list
+    printf 'SSH server: %s, %s at boot\n' "$(systemctl is-active sshd 2>/dev/null || true)" "$(systemctl is-enabled sshd 2>/dev/null || true)"
+    list=$(networks)
+    printf 'Networks allowed through the firewall: %s\n' "${list:-none}"
+    printf 'Keys that may log in as %s:\n' "$user"
+    if [[ -s $keys ]]; then fingerprints <"$keys" | sed 's/^/  /'; else printf '  none\n'; fi
+    printf 'This computer (what the first connection shows):\n'
+    if [[ -r /etc/ssh/ssh_host_ed25519_key.pub ]]; then
+        ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print "  " $2, $NF }'
+    fi
+    if [[ -e $password_conf ]]; then
+        printf 'Logins: a key or the password (three wrong ones lock the account for ten minutes); never root.\n'
+    else
+        printf 'Logins: a key only, never a password, never root.\n'
+    fi
+}
+
+add_key() {  # add_key KEY|FILE|URL
+    local text found fp answer
+    case $1 in
+        https://*) text=$(curl -fsS --max-time 15 -- "$1") || fail "could not fetch $1" ;;
+        http://*) fail 'fetch keys over https only.' ;;
+        ssh-* | ecdsa-* | sk-*) text=$1 ;;
+        *) [[ -r $1 ]] || fail "no such key, file or https address: $1"; text=$(<"$1") ;;
+    esac
+    found=$(fingerprints <<<"$text")
+    [[ -n $found ]] || fail 'no public key found there.'
+    printf 'These keys will be able to log in as %s:\n' "$user"
+    printf '%s\n' "$found" | sed 's/^/  /'
+    printf 'Compare with the other computer (ssh-keygen -lf ~/.ssh/id_ed25519.pub). Allow them? [y/N] '
+    read -r answer
+    [[ $answer == [yY]* ]] || fail 'nothing was changed.'
+    install -d -m 700 -o "$user" -g "$(id -gn "$user")" -- "$home/.ssh"
+    [[ -e $keys ]] || install -m 600 -o "$user" -g "$(id -gn "$user")" /dev/null "$keys"
+    # Each key once: one already in the file is left as it is.
+    grep -v '^[[:space:]]*\(#\|$\)' <<<"$text" | while IFS= read -r line; do
+        fp=$(ssh-keygen -lf - <<<"$line" | awk '{ print $2 }')
+        if [[ -s $keys ]] && fingerprints <"$keys" | awk '{ print $2 }' | grep -qxF -- "$fp"; then
+            printf 'Already allowed: %s\n' "$fp"
+        else
+            printf '%s\n' "$line" >>"$keys"
+        fi
+    done
+    printf 'Keys allowed for %s.\n' "$user"
+}
+
+remove_key() {  # remove_key FINGERPRINT
+    local kept line removed=0
+    [[ -s $keys ]] || fail 'no keys are allowed.'
+    kept=$(mktemp "$keys.XXXXXX")
+    while IFS= read -r line; do
+        if [[ -n $line && $line != \#* ]] && [[ $(ssh-keygen -lf - <<<"$line" 2>/dev/null | awk '{ print $2 }') == "$1" ]]; then
+            removed=1
+            continue
+        fi
+        printf '%s\n' "$line"
+    done <"$keys" >"$kept"
+    ((removed)) || { rm -f -- "$kept"; fail "no allowed key has the fingerprint $1 (see: eight-ssh)."; }
+    chmod 600 "$kept"
+    chown "$user:$(id -gn "$user")" "$kept"
+    mv -- "$kept" "$keys"
+    printf 'Removed: %s\n' "$1"
+}
+
+allow() {  # allow [NETWORK...]
+    need_root allow
+    local -a current new
+    local given
+    mapfile -t current < <(networks)
+    if (($#)); then given=$(normalize "$@") || exit 1; else given=$(this_network); fi
+    mapfile -t new <<<"$given"
+    mapfile -t new < <(printf '%s\n' "${current[@]}" "${new[@]}" | awk 'NF && !seen[$0]++')
+    write_networks "${new[@]}"
+    printf 'Networks allowed: %s\n' "${new[*]}"
+}
+
+deny() {  # deny NETWORK...
+    need_root deny
+    (($#)) || fail 'name the networks to stop, such as: sudo eight-ssh deny 192.168.1.0/24'
+    local -a current gone kept
+    local net address answer given
+    mapfile -t current < <(networks)
+    given=$(normalize "$@") || exit 1
+    mapfile -t gone <<<"$given"
+    for net in "${current[@]}"; do
+        printf '%s\n' "${gone[@]}" | grep -qxF -- "$net" || kept+=("$net")
+    done
+    ((${#kept[@]} < ${#current[@]})) || fail "not allowed now: ${gone[*]}"
+    address=$(my_address || true)
+    if [[ -n $address ]] && ! { ((${#kept[@]})) && inside "$address" "${kept[@]}"; }; then
+        printf 'You are connected from %s: after this, new SSH logins from there are refused (this one stays). Go on? [y/N] ' "$address"
+        read -r answer
+        [[ $answer == [yY]* ]] || fail 'nothing was changed.'
+    fi
+    write_networks "${kept[@]}"
+    printf 'Networks allowed: %s\n' "${kept[*]:-none}"
+}
+
+# The same file the installer writes; it sorts before 30-eight.conf, and
+# sshd keeps the first value it reads.
+password() {  # password on|off
+    need_root password "$1"
+    case $1 in
+        on)
+            if [[ -e $password_conf ]]; then printf '%s\n' 'Already on: password logins'; return; fi
+            # shellcheck disable=SC2016 # the backquotes are text in the file's comment
+            printf '%s\n' '# eight: SSH logins with the user'"'"'s password as well as keys, chosen at the' \
+                '# install or with `sudo eight-ssh password on`. sshd keeps the first value it' \
+                '# reads, so this file sorts before 30-eight.conf and its' \
+                '# "PasswordAuthentication no". Root still cannot log in, only the allowed' \
+                '# networks get through the firewall, and pam_faillock locks the account for' \
+                '# ten minutes after three wrong passwords.' \
+                'PasswordAuthentication yes' | install -m 644 /dev/stdin "$password_conf"
+            ;;
+        off)
+            if [[ ! -e $password_conf ]]; then printf '%s\n' 'Already off: password logins'; return; fi
+            [[ -s $keys ]] || ! systemctl is-enabled --quiet sshd ||
+                fail "no key may log in as $user: with passwords off, nobody could; first: eight-ssh add-key ..."
+            rm -- "$password_conf"
+            ;;
+        *) fail 'usage: sudo eight-ssh password on|off' ;;
+    esac
+    if ! sshd -t; then
+        [[ $1 == on ]] && rm -f -- "$password_conf"
+        fail 'the SSH server configuration does not pass sshd -t; nothing was changed.'
+    fi
+    systemctl try-reload-or-restart sshd
+    if [[ $1 == on ]]; then
+        printf '%s\n' 'Password logins are on (from the allowed networks; three wrong ones lock the account for ten minutes).'
+    else
+        printf '%s\n' 'Password logins are off: keys only.'
+    fi
+}
+
+on() {
+    need_root on
+    [[ -s $keys || -e $password_conf ]] ||
+        fail "no key may log in as $user yet; first: eight-ssh add-key KEY|FILE|URL (or sudo eight-ssh password on)"
+    [[ -n $(networks) ]] || fail 'no network may reach SSH yet; first: sudo eight-ssh allow (this network) or allow NETWORK'
+    [[ -e /etc/ssh/sshd_config.d/30-eight.conf ]] || fail '/etc/ssh/sshd_config.d/30-eight.conf is missing; logins would not be key-only.'
+    sshd -t || fail 'the SSH server configuration does not pass sshd -t.'
+    systemctl enable --now sshd
+    printf 'SSH is on: from %s, %s, as %s.\n' "$(networks | paste -sd ' ' -)" \
+        "$([[ -e $password_conf ]] && echo 'with a key or the password' || echo 'with a key')" "$user"
+    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print "The first connection should show " $2 }'
+}
+
+off() {
+    need_root off
+    systemctl disable --now sshd
+    printf '%s\n' 'SSH is off (connections already open stay until they end).'
+}
+
+case ${1-status} in
+    status) status ;;
+    add-key) (($# == 2)) || fail 'usage: eight-ssh add-key KEY|FILE|URL'; add_key "$2" ;;
+    remove-key) (($# == 2)) || fail 'usage: eight-ssh remove-key FINGERPRINT'; remove_key "$2" ;;
+    allow) shift; allow "$@" ;;
+    deny) shift; deny "$@" ;;
+    password) (($# == 2)) || fail 'usage: sudo eight-ssh password on|off'; password "$2" ;;
+    on) on ;;
+    off) off ;;
+    -h | --help | help) sed -n '2,16s/^# \{0,1\}//p' "$0" ;;
+    *) fail "unknown command: $1 (see: eight-ssh help)" ;;
+esac

@@ -1,0 +1,15 @@
+name: Checks
+on: [push, pull_request]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # install.sh carries the eight-* tools as text, so they are checked
+      # on their own as well.
+      - name: ShellCheck
+        run: shellcheck install.sh rootfs/usr/local/bin/*
+      - name: install.sh is built from its parts
+        run: ./build.sh --check
+      - name: Unit tests
+        run: bash tests/unit/run.sh

@@ -1,0 +1,49 @@
+#!/bin/bash
+# eight-boot-entries: one systemd-boot entry per unified kernel image in
+# /boot/EFI/eight, so the menu always matches the installed kernels: an
+# image added (a new kernel) gets an entry, a removed one loses it. The
+# kernels come first, their all-drivers recovery images after them, and the
+# default stays on an existing kernel, preferring linux. Runs after every
+# pacman transaction, from eight's hook.
+set -euo pipefail
+boot=/boot images=$boot/EFI/eight entries=$boot/loader/entries
+mountpoint -q "$boot" || exit 0
+install -d "$entries"
+
+for image in "$images"/*.efi; do
+    [[ -f $image ]] || continue
+    name=$(basename "$image" .efi)
+    if [[ $name == *-fallback ]]; then
+        title="eight (${name%-fallback}, recovery: all drivers)" key="eight-2-$name"
+    else
+        title="eight ($name)" key="eight-1-$name"
+    fi
+    printf '%s\n' "title    $title" "sort-key $key" "efi      /EFI/eight/$name.efi" >"$entries/eight-$name.conf.new"
+    if ! cmp -s "$entries/eight-$name.conf.new" "$entries/eight-$name.conf"; then
+        mv "$entries/eight-$name.conf.new" "$entries/eight-$name.conf"
+    else
+        rm -f "$entries/eight-$name.conf.new"
+    fi
+done
+for entry in "$entries"/eight-*.conf; do
+    [[ -f $entry ]] || continue
+    name=$(basename "$entry" .conf)
+    [[ -f $images/${name#eight-}.efi ]] || rm -f "$entry"
+done
+
+# The default entry must exist: linux if present, else the first kernel.
+conf=$boot/loader/loader.conf
+default=$(sed -n 's/^default[[:space:]]\+//p' "$conf" 2>/dev/null || true)
+if [[ -z $default || ! -f $entries/$default ]]; then
+    if [[ -f $entries/eight-linux.conf ]]; then
+        default=eight-linux.conf
+    else
+        default=$(find "$entries" -name 'eight-*.conf' ! -name '*-fallback.conf' -printf '%f\n' | sort | head -n 1)
+    fi
+    [[ -n $default ]] || exit 0
+    if grep -q '^default' "$conf" 2>/dev/null; then
+        sed -i "s/^default.*/default $default/" "$conf"
+    else
+        printf 'default %s\n' "$default" >>"$conf"
+    fi
+fi

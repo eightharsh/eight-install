@@ -1,0 +1,20 @@
+eight-install
+Copyright 2026 eightharsh
+
+This project is adapted from easy-arch (https://github.com/classy-giraffe/easy-arch),
+Copyright classy-giraffe and contributors, licensed under the Apache License 2.0.
+
+Changes from easy-arch: an "eight" logo and colors; systemd-boot instead of
+GRUB; the Btrfs layout @ @home @log @pkg used by eight's desktop; snapper with
+snap-pac, zram and reflector set up as before, plus a firewall, key-only SSH,
+sysctl and kernel hardening, chrony with NTS and optional DNS-over-TLS; LUKS2 always, with a systemd recovery key;
+systemd-networkd with resolved and iwd instead of a choice of network tools;
+no IP-based time zone lookup; required user and root passwords that must differ; pacman's Color, CheckSpace and ParallelDownloads; mirrors by quality and a keyring refresh; refusals for Secure Boot and small disks; a confirmation
+that requires typing the disk name; checks for UEFI and the live ISO; prompts
+read from the terminal, so the script also runs from a pipe; output logged to
+/tmp/eight-install.log and kept in the installed system.
+
+The screen layout takes after the installer of Omarchy
+(https://github.com/basecamp/omarchy, MIT License); no code or artwork is
+copied from it. The screens use gum (https://github.com/charmbracelet/gum,
+MIT License), installed on the live ISO at run time.

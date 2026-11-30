@@ -1,0 +1,114 @@
+#!/bin/bash
+# eight-rollback: return the system (the @ subvolume) to a snapper snapshot,
+# together with the boot files that match it.
+#
+#   eight-rollback list       the snapshots: number, type, date, description
+#   eight-rollback NUMBER     roll back to snapshot NUMBER, then reboot
+#
+# From the Arch ISO, when the system no longer starts:
+#   cryptsetup open /dev/disk/by-uuid/LUKS-UUID cryptroot
+#   mount -o subvolid=5 /dev/mapper/cryptroot /mnt
+#   bash /mnt/@/usr/local/bin/eight-rollback --offline /dev/mapper/cryptroot list
+#   bash /mnt/@/usr/local/bin/eight-rollback --offline /dev/mapper/cryptroot NUMBER
+#
+# What happens: the current @ is renamed @.before-rollback-TIME (kept, not
+# deleted), a writable copy of the snapshot becomes the new @, and the EFI
+# partition gets the boot files saved inside that snapshot (/.esp-backup,
+# kept by eight-esp-backup after every pacman transaction), so the kernel,
+# its unified images and its modules match again. /home, /var/log and the
+# package cache are separate subvolumes and stay as they are. Snapshots are
+# not backups: they live on the same disk.
+set -euo pipefail
+
+die() { printf 'eight-rollback: %s\n' "$*" >&2; exit 1; }
+((EUID == 0)) || exec sudo "$0" "$@"
+
+offline=0 device=
+if [[ ${1-} == --offline ]]; then
+    offline=1 device=${2-}
+    [[ -b $device ]] || die '--offline needs the opened LUKS device, such as /dev/mapper/cryptroot.'
+    shift 2
+fi
+what=${1-}
+[[ $what == list || $what =~ ^[0-9]+$ ]] ||
+    die 'usage: eight-rollback list | NUMBER   (from the ISO: --offline /dev/mapper/cryptroot list | NUMBER)'
+
+work=$(mktemp -d /run/eight-rollback.XXXXXX)
+cleanup() {
+    for dir in "$work/root/boot" "$work/root" "$work/esp" "$work/top"; do
+        mountpoint -q "$dir" && umount -R "$dir"
+    done
+    rm -rf --one-file-system "$work"
+}
+trap cleanup EXIT
+
+btrfs_dev=$device
+((offline)) || btrfs_dev=$(findmnt -no SOURCE / | sed 's/\[.*//')
+mkdir "$work/top" "$work/esp" "$work/root"
+mount -o subvolid=5 "$btrfs_dev" "$work/top"
+top=$work/top
+[[ -d $top/@ && -d $top/@snapshots ]] || die "$btrfs_dev does not have eight's layout (@ and @snapshots)."
+
+field() { sed -n "s:.*<$1>\\(.*\\)</$1>.*:\\1:p" "$2" | head -n 1; }
+
+if [[ $what == list ]]; then
+    printf '%6s  %-6s  %-19s  %s\n' number type date description
+    for info in "$top"/@snapshots/*/info.xml; do
+        [[ -f $info ]] || continue
+        printf '%6s  %-6s  %-19s  %s\n' "$(field num "$info")" "$(field type "$info")" \
+            "$(field date "$info")" "$(field description "$info")"
+    done | sort -n
+    exit 0
+fi
+
+snapshot=$top/@snapshots/$what/snapshot
+info=$top/@snapshots/$what/info.xml
+[[ -d $snapshot && -f $info ]] || die "There is no snapshot $what; see: eight-rollback list"
+[[ -d $snapshot/.esp-backup/EFI ]] ||
+    die "Snapshot $what holds no copy of the boot files (/.esp-backup), so its kernel could not be matched; choose a later one."
+
+printf 'Roll back to snapshot %s (%s, %s, %s)?\n' "$what" "$(field type "$info")" "$(field date "$info")" "$(field description "$info")"
+printf '%s\n' 'The current system is kept as @.before-rollback-TIME. /home is not changed.'
+read -r -p 'Type yes to continue: ' answer
+[[ $answer == yes ]] || die 'Nothing was changed.'
+
+# The EFI partition: /boot on the running system; from the ISO, the EFI
+# partition on the same disk as the LUKS partition.
+if ((offline)); then
+    disk=$(lsblk -nsrpo NAME,TYPE "$btrfs_dev" | awk '$2 == "disk" { print $1; exit }')
+    esp_dev=$(lsblk -lnpo NAME,PARTTYPE "$disk" | awk 'tolower($2) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" { print $1; exit }')
+    [[ -b $esp_dev ]] || die "No EFI partition found on $disk."
+    mount "$esp_dev" "$work/esp"
+    esp=$work/esp
+else
+    mountpoint -q /boot || die '/boot (the EFI partition) is not mounted.'
+    esp=/boot
+fi
+
+stamp=$(date +%Y%m%d-%H%M%S)
+mv "$top/@" "$top/@.before-rollback-$stamp"
+btrfs subvolume snapshot "$snapshot" "$top/@" >/dev/null
+
+# eight's boot files on the EFI partition become the snapshot's: its images,
+# entries, kernels and systemd-boot. Files of a kernel the snapshot does not
+# have are removed.
+backup=$top/@/.esp-backup
+rm -rf "${esp:?}/EFI/eight" "$esp/loader/entries"
+rm -f "$esp"/vmlinuz-* "$esp"/initramfs-*.img
+cp -r --no-preserve=mode "$backup/." "$esp/"
+sync
+
+# With Secure Boot, the restored images must carry this machine's signature.
+if [[ -d $top/@/var/lib/sbctl/keys ]]; then
+    if ((offline)); then
+        mount -o subvol=@ "$btrfs_dev" "$work/root"
+        mount --bind "$esp" "$work/root/boot"
+        arch-chroot "$work/root" sbctl sign-all
+    else
+        sbctl sign-all
+    fi
+fi
+
+printf '\n%s\n' "Rolled back to snapshot $what. Reboot to start it."
+printf '%s\n' "The previous system is kept as @.before-rollback-$stamp. Once the restored one works, remove it:"
+printf '%s\n' "  sudo mount -o subvolid=5 $btrfs_dev /mnt && sudo btrfs subvolume delete /mnt/@.before-rollback-$stamp && sudo umount /mnt"
