@@ -76,7 +76,7 @@ v_ssh() {
     effective=$(arch-chroot "$target" sshd -T) || return 1
     grep -qix 'permitrootlogin no' <<<"$effective" &&
         grep -qix "passwordauthentication $( ((ssh_password)) && echo yes || echo no)" <<<"$effective" &&
-        { ((ssh_password)) || [[ -s $target/home/$username/.ssh/authorized_keys ]]; }
+        { ((ssh_password || ssh_later)) || [[ -s $target/home/$username/.ssh/authorized_keys ]]; }
 }
 v_account() {
     arch-chroot "$target" id -nG "$username" | grep -qw wheel &&

@@ -63,7 +63,8 @@ system_units() {
     printf '%s\n' chronyd.service nftables.service reflector.timer paccache.timer \
         linux-modules-cleanup.service btrfs-scrub@-.timer snapper-cleanup.timer \
         systemd-boot-update.service "${network_units[@]}" "${guest_units[@]}"
-    if ((ssh)); then printf '%s\n' sshd.service; fi
+    # Key-only with no key yet: prepared, but off until eight-ssh on.
+    if ((ssh && !ssh_later)); then printf '%s\n' sshd.service; fi
 }
 
 security_and_upkeep() {

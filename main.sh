@@ -95,7 +95,11 @@ done_screen() {
     if ((secure_boot && !sb_enroll)); then
         say "4  Secure Boot: put the firmware in setup mode, boot, run ${c_focus}sudo sbctl enroll-keys -m${reset}, then turn Secure Boot on."
     fi
-    if ((ssh)); then
+    if ((ssh_later)); then
+        say "   ${c_muted}SSH is off until a key is added: eight-ssh add-key https://github.com/NAME.keys (or a .pub file),${reset}"
+        say "   ${c_muted}then sudo eight-ssh on. The first connection must show${reset}"
+        say "   ${c_focus}$ssh_host_fp${reset}"
+    elif ((ssh)); then
         say "   ${c_muted}SSH: the first connection asks you to trust this computer; it must show${reset}"
         say "   ${c_focus}$ssh_host_fp${reset}"
     fi

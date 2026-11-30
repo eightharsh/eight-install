@@ -63,8 +63,8 @@ It writes `/etc/eight-base`, which eight's desktop installer checks for, and kee
 
 Off unless chosen during the install. When on, a login needs all three: a connection from an allowed network (the firewall drops the rest), a user other than root, and a way to prove it is you, chosen at the install:
 
-- **a key** (recommended): a GitHub account's public keys, or pasted. Passwords never work.
-- **a key or your password**, or **your password only**: no key needed, which suits a setup without GitHub or a key. A password can be guessed, so it is tried only from the allowed networks, and three wrong ones lock the account for ten minutes (pam_faillock).
+- **a key** (recommended): a GitHub account's public keys, a pasted key, or none yet: then SSH stays off until `eight-ssh add-key` and `sudo eight-ssh on`. Passwords never work.
+- **a key or your password** (the key can come later), or **your password only**: no key needed, which suits a setup without GitHub or a key. A password can be guessed, so it is tried only from the allowed networks, and three wrong ones lock the account for ten minutes (pam_faillock).
  The last screen shows the fingerprint the first connection must match.
 
 `eight-ssh` changes it later, the same way:

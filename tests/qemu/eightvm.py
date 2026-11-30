@@ -142,7 +142,7 @@ class VM:
             self.keys(LEFT, ENTER)
             self.expect("A key cannot be guessed"); self.expect("navigate")
             self.keys(*((DOWN, ENTER) if ssh_password else (ENTER,)))
-            self.expect("Whose public keys"); self.expect("submit"); self.keys(ENTER)
+            self.expect("Which public keys"); self.expect("navigate"); self.keys(DOWN, ENTER)  # Paste a key
             self.expect("sh-ed25519 AAAA"); self.answer(open(self.key + ".pub").read().strip())
             self.expect("Compare the fingerprints"); self.expect("toggle"); self.keys(ENTER)
             self.expect("Which networks"); self.expect("submit"); self.keys(ENTER)

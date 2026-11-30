@@ -103,28 +103,37 @@ choose_locale() {
     timezone=$(timedatectl list-timezones | filter Asia/Kolkata) || stopped
 }
 
-# SSH is off unless asked for. Logins are key-only from the first boot, so
-# the keys come now (a GitHub account's public keys, or pasted), each checked
-# by ssh-keygen and shown by fingerprint; only the given networks get
-# through the firewall.
+# SSH is off unless asked for. Keys come from a GitHub account's public keys
+# or are pasted, each checked by ssh-keygen and shown by fingerprint, or are
+# added later with eight-ssh. Key-only logins with no key yet leave SSH
+# prepared but off (ssh_later) until eight-ssh add-key and eight-ssh on. Only
+# the given networks get through the firewall.
 choose_ssh() {
     local source fingerprints default networks how
-    ssh=0 ssh_keys='' ssh_from='' ssh_password=0
+    ssh=0 ssh_keys='' ssh_from='' ssh_password=0 ssh_later=0
     screen 'Remote login' 9
     explain 'SSH lets you log in from another computer. Leave it off if you will not use it.'
     yes_no 'Allow SSH logins?' false || return 0
     screen 'Remote login' 9
     explain 'A key cannot be guessed; a password can, so it is tried only from the networks you allow, and three wrong ones lock the account for ten minutes. Root never logs in either way.'
     how=$(choose 'With a key (recommended)' 'With a key or my password' 'With my password only') || stopped
+    how_ssh=$how
     [[ $how == 'With a key (recommended)' ]] || ssh_password=1
     while [[ $how != 'With my password only' ]]; do
         screen 'Remote login' 9
-        explain "Whose public keys may log in? A GitHub user name fetches that account's keys from github.com; leave it empty to paste a key."
-        source=$(ask 'GitHub user, or empty to paste a key') || stopped
-        if [[ -n $source ]]; then
+        explain "Which public keys may log in? A GitHub account's keys are fetched from github.com. A key can also be added after the install, with eight-ssh add-key."
+        source=$(choose 'From a GitHub account' 'Paste a key' 'Add a key later') || stopped
+        if [[ $source == 'Add a key later' ]]; then
+            ssh_keys=''
+            ((ssh_password)) || ssh_later=1
+            break
+        elif [[ $source == 'From a GitHub account' ]]; then
+            screen 'Remote login' 9
+            source=$(ask 'GitHub user name') || stopped
             if [[ ! $source =~ ^[A-Za-z0-9-]{1,39}$ ]]; then notice='That is not a GitHub user name.'; continue; fi
             ssh_keys=$(curl -fsS --max-time 15 "https://github.com/$source.keys" 2>>"$log" || true)
         else
+            screen 'Remote login' 9
             ssh_keys=$(ask 'ssh-ed25519 AAAA...') || stopped
         fi
         if [[ -z ${ssh_keys//[[:space:]]/} ]]; then notice='No public key found; try again.'; continue; fi
@@ -149,9 +158,11 @@ choose_ssh() {
 }
 
 ssh_logins() {
-    if ((!ssh_password)); then echo 'key only'
+    if ((ssh_later)); then echo 'key only, off until a key is added'
+    elif ((!ssh_password)); then echo 'key only'
     elif [[ -n $ssh_keys ]]; then echo 'key or password'
-    else echo 'password only'; fi
+    elif [[ $how_ssh == 'With my password only' ]]; then echo 'password only'
+    else echo 'key or password (no key yet)'; fi
 }
 
 # DNS-over-TLS sends every lookup encrypted to Quad9 and Cloudflare instead
