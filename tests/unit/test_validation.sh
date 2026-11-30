@@ -8,7 +8,7 @@ source "$repo/lib/accounts.sh"
 source "$repo/lib/security.sh"
 eight_asset() { cat "$repo/$1"; }
 
-net() { cidr_normalize "$1" 2>/dev/null | paste -sd ' ' - || printf 'refused'; }
+net() { local out; out=$(cidr_normalize "$1" 2>/dev/null) || { printf 'refused'; return; }; paste -sd ' ' - <<<"$out"; }
 check 'ipv4 host bits cleared'   '10.0.0.0/24'                  "$(net 10.0.0.104/24)"
 check 'two networks, comma'      '192.168.1.0/24 fd00::/64'     "$(net '192.168.1.0/24, fd00::1/64')"
 check 'octet out of range'       'refused'                      "$(net 10.0.0.300/24)"
