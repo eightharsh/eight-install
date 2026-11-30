@@ -333,7 +333,11 @@ task() {  # task INDEX FUNCTION
     kill "$spinner_pid" 2>/dev/null
     wait "$spinner_pid" 2>/dev/null || true
     spinner_pid=
-    progress_mark "$index" 'done'
+    step_state[index]='done'
+    # A step can reset the console (its colours or its size): paint it again.
+    ui_palette
+    ui_measure
+    progress_draw
     current_step=
 }
 
